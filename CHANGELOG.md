@@ -11,7 +11,39 @@ incrementally during those releases.
 
 ## [Unreleased]
 
-No changes since v0.7.11.
+## [0.8.0] - 2026-11-28
+
+### Fixed
+
+- Path parameters are percent-encoded like `encodeURIComponent` again:
+  unreserved characters (`-`, `_`, `.`, `~`, ...) are kept, so keys such as
+  `PROJ-123` are no longer sent as `PROJ%2D123`.
+- `start`/`http` no longer call `std::env::set_var` after the Tokio runtime
+  is up (unsound in edition 2024); transport, host, port and CORS settings
+  are passed to the config cascade as CLI-flag overrides instead.
+
+### Changed
+
+- `logger::init_logging` and `log_transport::use_pretty_output` take the
+  stdout/stderr choice as a parameter; `logger::logs_to_stdout` is removed.
+- `rusqlite` 0.32 → 0.42 (bundled SQLite fix for RUSTSEC-2026-0459);
+  minimum supported Rust version is now declared as 1.89.
+- Poisoned mutexes are recovered instead of panicking; `clippy::unwrap_used`
+  is denied outside tests.
+
+### Added
+
+- `SECURITY.md`, `deny.toml` (cargo-deny) and CI jobs for cargo-deny,
+  gitleaks and an MSRV check.
+- MCP contract tests that drive the real binary over stdio against a
+  wiremock upstream (request shape, auth header, path parameters, error
+  mapping, input validation).
+
+## [0.7.12] - 2026-08-01
+
+### Fixed
+
+- Logs go to stdout in HTTP mode and stderr in stdio mode.
 
 ## [0.7.11] - 2026-07-26
 
