@@ -45,6 +45,21 @@ fn value_to_plain_string(value: &Value) -> String {
 /// argument, percent-encoded — mirrors `targets::typescript`'s
 /// regex-based `applyPathParams`, done here with a manual scan rather
 /// than a `regex`-crate dependency this codebase otherwise has no use for.
+/// Exactly the characters JavaScript's `encodeURIComponent` leaves alone
+/// (`A-Z a-z 0-9 - _ . ! ~ * ' ( )`). `NON_ALPHANUMERIC` alone also escapes
+/// the unreserved `-`, `.`, `_` and `~`, so Atlassian keys like `PROJ-123`
+/// went out as `PROJ%2D123`.
+const PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
 fn apply_path_params(endpoint: &EndpointRecord, args: &Map<String, Value>) -> String {
     let mut result = String::new();
     let mut chars = endpoint.path.chars().peekable();
@@ -64,10 +79,7 @@ fn apply_path_params(endpoint: &EndpointRecord, args: &Map<String, Value>) -> St
             .get(&name)
             .map(value_to_plain_string)
             .unwrap_or_default();
-        result.push_str(
-            &percent_encoding::utf8_percent_encode(&value, percent_encoding::NON_ALPHANUMERIC)
-                .to_string(),
-        );
+        result.push_str(&percent_encoding::utf8_percent_encode(&value, PATH_SEGMENT).to_string());
     }
     result
 }
@@ -320,6 +332,19 @@ mod tests {
     fn leaves_a_path_without_placeholders_untouched() {
         let endpoint = endpoint("/widgets", Value::Null);
         assert_eq!(apply_path_params(&endpoint, &Map::new()), "/widgets");
+    }
+
+    #[test]
+    fn path_params_keep_unreserved_characters_like_encode_uri_component() {
+        let endpoint = endpoint("/widgets/{id}", Value::Null);
+        let args = Map::from_iter([(
+            "id".to_string(),
+            Value::String("PROJ-123_a.b~c/d".to_string()),
+        )]);
+        assert_eq!(
+            apply_path_params(&endpoint, &args),
+            "/widgets/PROJ-123_a.b~c%2Fd"
+        );
     }
 
     #[test]
