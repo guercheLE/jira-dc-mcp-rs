@@ -45,10 +45,19 @@ struct Session {
 async fn start_server(upstream: &str) -> Session {
     let home = tempfile::tempdir().unwrap();
     let mut command = Command::new(BIN);
+    // Drop only this server's own settings from the inherited env. A full
+    // `env_clear()` would also strip `SystemRoot`, without which Winsock
+    // can't open sockets on Windows.
+    for (name, _) in std::env::vars_os() {
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with(&format!("{ENV_PREFIX}_")))
+        {
+            command.env_remove(name);
+        }
+    }
     command
         .arg("start")
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         // Isolates the config cascade's home layer and the credential file
         // fallback from the developer's real setup.
         .env("HOME", home.path())
@@ -130,7 +139,27 @@ async fn stdio_smoke_lists_the_tools_and_prompts() {
     tools.sort_unstable();
     assert_eq!(tools, ["call", "get", "search"]);
 
-    assert!(!session.client.list_all_prompts().await.unwrap().is_empty());
+    let prompts = session.client.list_all_prompts().await.unwrap();
+    assert!(!prompts.is_empty());
+    // Every advertised prompt renders, with each declared argument filled.
+    for prompt in prompts {
+        let arguments: serde_json::Map<String, Value> = prompt
+            .arguments
+            .iter()
+            .flatten()
+            .map(|arg| (arg.name.clone(), Value::String("example".to_string())))
+            .collect();
+        let mut params = rmcp::model::GetPromptRequestParams::new(prompt.name.clone());
+        if !arguments.is_empty() {
+            params = params.with_arguments(arguments);
+        }
+        let rendered = session.client.get_prompt(params).await.unwrap();
+        assert!(
+            !rendered.messages.is_empty(),
+            "prompt {} is empty",
+            prompt.name
+        );
+    }
 
     shutdown(session).await;
 }
@@ -211,5 +240,45 @@ async fn invalid_arguments_are_rejected_before_any_request() {
     assert_eq!(result.is_error, Some(true), "{}", text_of(&result));
 
     shutdown(session).await;
+    upstream.verify().await;
+}
+
+#[tokio::test]
+async fn call_cli_subcommand_hits_the_upstream() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(PLAIN_OP.1))
+        .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "contract": "cli" })))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let home = tempfile::tempdir().unwrap();
+    let mut command = Command::new(BIN);
+    for (name, _) in std::env::vars_os() {
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with(&format!("{ENV_PREFIX}_")))
+        {
+            command.env_remove(name);
+        }
+    }
+    let output = command
+        .args(["call", PLAIN_OP.0, "--args", "{}"])
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env(format!("{ENV_PREFIX}_URL"), upstream.uri())
+        .env(format!("{ENV_PREFIX}_AUTH_METHOD"), "pat")
+        .env(format!("{ENV_PREFIX}_TOKEN"), TOKEN)
+        .env(format!("{ENV_PREFIX}_RETRY_ATTEMPTS"), "0")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("cli"));
     upstream.verify().await;
 }
