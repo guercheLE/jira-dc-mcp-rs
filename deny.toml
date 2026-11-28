@@ -1,0 +1,58 @@
+# cargo-deny policy (https://embarkstudios.github.io/cargo-deny/).
+# Run locally with `cargo deny check`; CI runs the same in the `deny` job.
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec advisories; unmaintained crates are reported for direct
+# dependencies only, so a transitive one doesn't block a release.
+unmaintained = "workspace"
+yanked = "deny"
+ignore = [
+    # rmcp: both advisories are in the *client* side (OAuth client SSRF
+    # filter, Streamable HTTP client body buffering). This server only uses
+    # rmcp's server features in production; the client feature is a
+    # dev-dependency for tests. Drop these once rmcp is moved to >= 3.9.
+    { id = "RUSTSEC-2026-0457", reason = "rmcp OAuth client, not used at runtime" },
+    { id = "RUSTSEC-2026-0462", reason = "rmcp Streamable HTTP client, not used at runtime" },
+    # rsa (Marvin attack): no fixed 0.9.x exists and 0.10 needs digest 0.11,
+    # which sha1 0.10 (required by rsa 0.9's Pkcs1v15Sign) does not provide.
+    # The attack targets PKCS#1 v1.5 *decryption* timing; rsa is used here
+    # only to sign OAuth1 requests with a local private key.
+    { id = "RUSTSEC-2023-0071", reason = "signing only, no fixed version in 0.9" },
+]
+
+[licenses]
+# Every license present in Cargo.lock at the time of writing, all
+# OSI-approved. MPL-2.0 is file-level copyleft: fine to link from an MIT
+# binary as long as the MPL'd files themselves aren't modified.
+# A new license fails the check until it is reviewed here.
+allow = [
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "NCSA",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+# Duplicate versions are common in this tree (reqwest, rustls stacks);
+# report them without failing.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

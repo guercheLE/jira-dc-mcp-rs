@@ -6,6 +6,35 @@ on:
   pull_request:
 
 jobs:
+  deny:
+    # Advisories, licenses, banned crates and sources (deny.toml).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  msrv:
+    # Keeps Cargo.toml's `rust-version` honest.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89
+      - uses: Swatinem/rust-cache@v2.9.1
+      - run: cargo check --locked --all-targets
+
   test:
     runs-on: ubuntu-latest
     # A hung test would otherwise fall back to GitHub's own 6-hour job
