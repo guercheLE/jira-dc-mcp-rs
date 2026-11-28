@@ -56,7 +56,9 @@ fn schemas_by_operation(api_version: &str) -> &'static HashMap<String, Operation
     let empty = EMPTY.get_or_init(HashMap::new);
 
     let cache = SCHEMAS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut cache = cache.lock().unwrap();
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(schemas) = cache.get(api_version) {
         return schemas;
     }
@@ -79,10 +81,13 @@ fn validate_against(
     schema: &Value,
     data: &Value,
 ) -> Result<(), Vec<String>> {
-    let mut cache = cache.lock().unwrap();
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let validator = cache.entry(operation_id.to_string()).or_insert_with(|| {
         jsonschema::validator_for(schema).unwrap_or_else(|_| {
-            jsonschema::validator_for(&Value::Object(Default::default())).unwrap()
+            jsonschema::validator_for(&Value::Object(Default::default()))
+                .expect("the empty schema always compiles")
         })
     });
 

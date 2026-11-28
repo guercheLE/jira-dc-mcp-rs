@@ -35,7 +35,9 @@ fn model() -> &'static Mutex<TextEmbedding> {
 /// the sentence-transformers reference implementation).
 pub fn embed(text: &str) -> anyhow::Result<Vec<f32>> {
     let model = model();
-    let mut model = model.lock().unwrap();
+    let mut model = model
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut embeddings = model.embed(vec![text], None)?;
     embeddings
         .pop()

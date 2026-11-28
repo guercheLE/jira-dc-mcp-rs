@@ -1,3 +1,7 @@
+// Test helpers outside #[test] fns are not covered by clippy.toml's
+// allow-unwrap-in-tests.
+#![allow(clippy::unwrap_used)]
+
 //! Protocol-level `prompts/list`/`prompts/get` tests, kept out of
 //! `src/core/mcp_server.rs`'s tool-focused `#[cfg(test)] mod tests` --
 //! mirrors that module's `mcp_protocol_routes_search_get_and_call_requests`

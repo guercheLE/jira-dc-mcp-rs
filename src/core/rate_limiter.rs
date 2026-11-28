@@ -24,7 +24,10 @@ impl RateLimiter {
 
     pub fn acquire(&self) -> Result<(), McpifyError> {
         let now = Instant::now();
-        let mut timestamps = self.timestamps.lock().unwrap();
+        let mut timestamps = self
+            .timestamps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         timestamps.retain(|&t| now.duration_since(t) < self.window);
 
         if timestamps.len() >= self.limit {

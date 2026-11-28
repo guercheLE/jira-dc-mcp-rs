@@ -26,7 +26,10 @@ impl<T: Clone> QueryCache<T> {
     }
 
     pub fn get(&self, key: &str) -> Option<T> {
-        let mut store = self.store.lock().unwrap();
+        let mut store = self
+            .store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = store.get(key)?;
         if Instant::now() > entry.expires_at {
             store.remove(key);
@@ -36,7 +39,10 @@ impl<T: Clone> QueryCache<T> {
     }
 
     pub fn set(&self, key: String, value: T) {
-        let mut store = self.store.lock().unwrap();
+        let mut store = self
+            .store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if store.len() >= self.max_size
             && !store.contains_key(&key)
             && let Some(oldest_key) = store.keys().next().cloned()
@@ -53,7 +59,10 @@ impl<T: Clone> QueryCache<T> {
     }
 
     pub fn clear(&self) {
-        self.store.lock().unwrap().clear();
+        self.store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 }
 

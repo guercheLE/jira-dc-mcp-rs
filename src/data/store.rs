@@ -72,7 +72,9 @@ pub fn resolve_store_path(api_version: &str) -> Result<PathBuf> {
     // POSIX where the same rename silently succeeds.
     static EXTRACTED: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
     let extracted = EXTRACTED.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut extracted = extracted.lock().unwrap();
+    let mut extracted = extracted
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(path) = extracted.get(api_version) {
         return Ok(path.clone());
     }
@@ -223,7 +225,11 @@ fn cached_in_memory_connection(cache_key: &str, path: &Path) -> Result<&'static 
     static CACHE: OnceLock<Mutex<HashMap<String, &'static Mutex<Connection>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
 
-    if let Some(conn) = cache.lock().unwrap().get(cache_key) {
+    if let Some(conn) = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(cache_key)
+    {
         return Ok(conn);
     }
 
@@ -237,7 +243,9 @@ fn cached_in_memory_connection(cache_key: &str, path: &Path) -> Result<&'static 
     drop(disk_conn);
 
     let leaked: &'static Mutex<Connection> = Box::leak(Box::new(Mutex::new(mem_conn)));
-    let mut cache = cache.lock().unwrap();
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     Ok(*cache.entry(cache_key.to_string()).or_insert(leaked))
 }
 
@@ -323,7 +331,9 @@ pub fn search_endpoints(
          WHERE s.embedding MATCH ?1 AND k = ?2
          ORDER BY s.distance",
     )?;
-    let rows = stmt.query_map(rusqlite::params![blob, limit], |row| {
+    // rusqlite >= 0.37 no longer implements `ToSql` for `usize`.
+    let k = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(rusqlite::params![blob, k], |row| {
         let distance: f64 = row.get(2)?;
         Ok(SearchResult {
             operation_id: row.get(0)?,
