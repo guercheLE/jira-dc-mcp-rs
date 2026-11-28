@@ -11,6 +11,14 @@ incrementally during those releases.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-11-28
+
+### Fixed
+
+- Contract tests no longer clear the whole environment, which broke
+  networking on Windows and blocked the 0.8.0 release artifacts. 0.8.0 was
+  tagged but never published to crates.io or GitHub Releases.
+
 ## [0.8.0] - 2026-11-28
 
 ### Fixed
