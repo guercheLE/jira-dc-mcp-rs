@@ -9,14 +9,6 @@ use tracing_subscriber::{EnvFilter, Layer, fmt};
 use super::log_transport::use_pretty_output;
 
 const LOG_LEVEL_ENV_VAR: &str = "JIRA_DC_MCP_LOG_LEVEL";
-const TRANSPORT_ENV_VAR: &str = "JIRA_DC_MCP_TRANSPORT";
-
-/// `true` when the active transport is HTTP (see `main`'s `Command::Http`
-/// handling), in which case stdout carries no protocol traffic and logs go
-/// there instead of stderr — see `init_logging`.
-pub fn logs_to_stdout() -> bool {
-    std::env::var(TRANSPORT_ENV_VAR).as_deref() == Ok("http")
-}
 
 /// A type-erased `tracing_subscriber` layer — lets `otel::build_layer`'s
 /// OpenTelemetry bridge layer compose into the same subscriber
@@ -46,20 +38,22 @@ pub fn resolve_log_level() -> String {
 /// enabled (see `otel::build_layer`), since `tracing` only allows a single
 /// global default subscriber — the two layers can't be installed
 /// independently without one call overwriting the other. Call once, at
-/// process startup.
-pub fn init_logging(otel_layer: Option<BoxedLayer>) {
+/// process startup. `logs_to_stdout` is `true` for the HTTP transport,
+/// where stdout carries no MCP protocol traffic.
+pub fn init_logging(otel_layer: Option<BoxedLayer>, logs_to_stdout: bool) {
     let filter = EnvFilter::try_new(resolve_log_level()).unwrap_or_else(|_| EnvFilter::new("info"));
     // The MCP stdio transport (see `mcp_server::connect_stdio`) speaks
-    // JSON-RPC over stdout — any other writer sharing that stream (tracing's
-    // default) corrupts every frame parsed on the client side. Logs go to
-    // stderr in stdio mode; in HTTP mode stdout carries no protocol traffic,
-    // so logs go there instead (see `logs_to_stdout`).
-    let writer: BoxMakeWriter = if logs_to_stdout() {
+    // JSON-RPC over stdout — any other writer sharing that stream
+    // (tracing's default) corrupts every frame parsed on the client side, so
+    // logs go to stderr in that mode. In HTTP mode stdout carries no
+    // protocol traffic, so logs go there instead, per convention. See
+    // `logs_to_stdout`.
+    let writer: BoxMakeWriter = if logs_to_stdout {
         BoxMakeWriter::new(std::io::stdout)
     } else {
         BoxMakeWriter::new(std::io::stderr)
     };
-    let fmt_layer: BoxedLayer = if use_pretty_output() {
+    let fmt_layer: BoxedLayer = if use_pretty_output(logs_to_stdout) {
         fmt::layer().pretty().with_writer(writer).boxed()
     } else {
         fmt::layer().json().with_writer(writer).boxed()

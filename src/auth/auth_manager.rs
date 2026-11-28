@@ -22,17 +22,26 @@ const ENV_PREFIX: &str = "JIRA_DC_MCP";
 /// deployment's `auth_method` aren't present, so callers fall back to the
 /// stored-credential lookup unchanged.
 fn credentials_from_env(auth_method: AuthMethod) -> Option<AuthConfig> {
+    credentials_from_lookup(auth_method, |name| std::env::var(name).ok())
+}
+
+/// `credentials_from_env` with the env lookup injected, so tests can supply
+/// variables without mutating process-wide state (`std::env::set_var` is
+/// `unsafe` in edition 2024 and races under the parallel test runner).
+fn credentials_from_lookup(
+    auth_method: AuthMethod,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Option<AuthConfig> {
     let mut config = AuthConfig::new();
     match auth_method {
         AuthMethod::Pat => {
-            let token = std::env::var(format!("{ENV_PREFIX}_TOKEN"))
-                .or_else(|_| std::env::var(format!("{ENV_PREFIX}_API_KEY")))
-                .ok()?;
+            let token = lookup(&format!("{ENV_PREFIX}_TOKEN"))
+                .or_else(|| lookup(&format!("{ENV_PREFIX}_API_KEY")))?;
             config.insert("token".to_string(), token);
         }
         AuthMethod::Basic => {
-            let username = std::env::var(format!("{ENV_PREFIX}_USERNAME")).ok()?;
-            let password = std::env::var(format!("{ENV_PREFIX}_PASSWORD")).ok()?;
+            let username = lookup(&format!("{ENV_PREFIX}_USERNAME"))?;
+            let password = lookup(&format!("{ENV_PREFIX}_PASSWORD"))?;
             config.insert("username".to_string(), username);
             config.insert("password".to_string(), password);
         }
@@ -375,13 +384,6 @@ mod tests {
 
     #[tokio::test]
     async fn login_authenticates_and_saves_credentials() {
-        // `login` falls back to real file-based credential storage under
-        // the ambient `HOME` when the OS keychain is unavailable (headless
-        // CI) -- serialize against credential_storage's own HOME-mutating
-        // test so the two can't race on the same process-wide env var.
-        let _guard = crate::core::credential_storage::HOME_ENV_TEST_LOCK
-            .lock()
-            .await;
         let mut manager = AuthManager::new(AuthMethod::Pat);
         let mut config = AuthConfig::new();
         config.insert("token".to_string(), "test-token-login".to_string());
@@ -417,24 +419,19 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn credentials_from_env_pat_and_basic() {
-        unsafe {
-            std::env::set_var("JIRA_DC_MCP_TOKEN", "pat-from-env");
-        }
-        let mut manager = AuthManager::new(AuthMethod::Pat);
-        let creds = manager.credentials().await.unwrap();
-        assert_eq!(creds.get("token").map(String::as_str), Some("pat-from-env"));
-        unsafe {
-            std::env::remove_var("JIRA_DC_MCP_TOKEN");
-        }
+    #[test]
+    fn credentials_from_env_pat_and_basic() {
+        let env = std::collections::HashMap::from([
+            ("JIRA_DC_MCP_TOKEN", "pat-from-env"),
+            ("JIRA_DC_MCP_USERNAME", "user-env"),
+            ("JIRA_DC_MCP_PASSWORD", "pass-env"),
+        ]);
+        let lookup = |name: &str| env.get(name).map(|v| (*v).to_string());
 
-        unsafe {
-            std::env::set_var("JIRA_DC_MCP_USERNAME", "user-env");
-            std::env::set_var("JIRA_DC_MCP_PASSWORD", "pass-env");
-        }
-        let mut basic_manager = AuthManager::new(AuthMethod::Basic);
-        let basic_creds = basic_manager.credentials().await.unwrap();
+        let creds = credentials_from_lookup(AuthMethod::Pat, lookup).unwrap();
+        assert_eq!(creds.get("token").map(String::as_str), Some("pat-from-env"));
+
+        let basic_creds = credentials_from_lookup(AuthMethod::Basic, lookup).unwrap();
         assert_eq!(
             basic_creds.get("username").map(String::as_str),
             Some("user-env")
@@ -443,9 +440,18 @@ mod tests {
             basic_creds.get("password").map(String::as_str),
             Some("pass-env")
         );
-        unsafe {
-            std::env::remove_var("JIRA_DC_MCP_USERNAME");
-            std::env::remove_var("JIRA_DC_MCP_PASSWORD");
-        }
+    }
+
+    #[test]
+    fn credentials_from_env_falls_back_to_api_key_and_requires_both_basic_vars() {
+        let env = std::collections::HashMap::from([
+            ("JIRA_DC_MCP_API_KEY", "key-from-env"),
+            ("JIRA_DC_MCP_USERNAME", "user-env"),
+        ]);
+        let lookup = |name: &str| env.get(name).map(|v| (*v).to_string());
+
+        let creds = credentials_from_lookup(AuthMethod::Pat, lookup).unwrap();
+        assert_eq!(creds.get("token").map(String::as_str), Some("key-from-env"));
+        assert!(credentials_from_lookup(AuthMethod::Basic, lookup).is_none());
     }
 }

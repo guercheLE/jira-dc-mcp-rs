@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
@@ -23,12 +23,16 @@ pub fn resolve_home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn config_dir() -> PathBuf {
-    resolve_home_dir().join(".jira-dc-mcp")
+/// Every file-fallback helper below takes the home directory explicitly
+/// (rather than reading `HOME` itself) so tests can point it at a tempdir
+/// without mutating process-wide env vars, which is `unsafe` in edition
+/// 2024 and racy under the parallel test runner.
+fn config_dir(home: &Path) -> PathBuf {
+    home.join(".jira-dc-mcp")
 }
 
-fn fallback_file() -> PathBuf {
-    config_dir().join("credentials.enc")
+fn fallback_file(home: &Path) -> PathBuf {
+    config_dir(home).join("credentials.enc")
 }
 
 /// Derived from a machine/user-specific value so the encrypted fallback
@@ -37,8 +41,7 @@ fn fallback_file() -> PathBuf {
 /// encryption) rather than `targets::typescript`'s AES-256-CBC: an
 /// equally-simple choice available in this crate's toolchain that also
 /// detects tampering, which CBC alone does not.
-fn encryption_key() -> [u8; 32] {
-    let home = resolve_home_dir();
+fn encryption_key(home: &Path) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(home.to_string_lossy().as_bytes());
     hasher.update(SERVICE_NAME.as_bytes());
@@ -59,31 +62,31 @@ fn from_hex(input: &str) -> anyhow::Result<Vec<u8>> {
         .collect()
 }
 
-fn read_store() -> HashMap<String, String> {
-    fs::read_to_string(fallback_file())
+fn read_store(home: &Path) -> HashMap<String, String> {
+    fs::read_to_string(fallback_file(home))
         .ok()
         .and_then(|contents| serde_json::from_str(&contents).ok())
         .unwrap_or_default()
 }
 
-fn write_store(store: &HashMap<String, String>) -> anyhow::Result<()> {
-    let dir = config_dir();
+fn write_store(home: &Path, store: &HashMap<String, String>) -> anyhow::Result<()> {
+    let dir = config_dir(home);
     fs::create_dir_all(&dir)?;
     let contents = serde_json::to_string(store)?;
-    fs::write(fallback_file(), contents)?;
+    fs::write(fallback_file(home), contents)?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        fs::set_permissions(fallback_file(), fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(fallback_file(home), fs::Permissions::from_mode(0o600))?;
     }
 
     Ok(())
 }
 
-fn save_to_file(account: &str, value: &str) -> anyhow::Result<()> {
-    let key_bytes = encryption_key();
+fn save_to_file(home: &Path, account: &str, value: &str) -> anyhow::Result<()> {
+    let key_bytes = encryption_key(home);
     let key: &Key<Aes256Gcm> = (&key_bytes).into();
     let cipher = Aes256Gcm::new(key);
     let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
@@ -91,16 +94,16 @@ fn save_to_file(account: &str, value: &str) -> anyhow::Result<()> {
         .encrypt(&nonce, value.as_bytes())
         .map_err(|_| anyhow::anyhow!("failed to encrypt credential"))?;
 
-    let mut store = read_store();
+    let mut store = read_store(home);
     store.insert(
         account.to_string(),
         format!("{}:{}", to_hex(&nonce), to_hex(&ciphertext)),
     );
-    write_store(&store)
+    write_store(home, &store)
 }
 
-fn load_from_file(account: &str) -> anyhow::Result<Option<String>> {
-    let store = read_store();
+fn load_from_file(home: &Path, account: &str) -> anyhow::Result<Option<String>> {
+    let store = read_store(home);
     let Some(raw) = store.get(account) else {
         return Ok(None);
     };
@@ -108,7 +111,7 @@ fn load_from_file(account: &str) -> anyhow::Result<Option<String>> {
         .split_once(':')
         .ok_or_else(|| anyhow::anyhow!("corrupt credential entry for '{account}'"))?;
 
-    let key_bytes = encryption_key();
+    let key_bytes = encryption_key(home);
     let key: &Key<Aes256Gcm> = (&key_bytes).into();
     let cipher = Aes256Gcm::new(key);
     let nonce_bytes = from_hex(nonce_hex)?;
@@ -121,10 +124,10 @@ fn load_from_file(account: &str) -> anyhow::Result<Option<String>> {
     Ok(Some(String::from_utf8(plaintext)?))
 }
 
-fn delete_from_file(account: &str) -> anyhow::Result<()> {
-    let mut store = read_store();
+fn delete_from_file(home: &Path, account: &str) -> anyhow::Result<()> {
+    let mut store = read_store(home);
     if store.remove(account).is_some() {
-        write_store(&store)?;
+        write_store(home, &store)?;
     }
     Ok(())
 }
@@ -139,7 +142,7 @@ pub fn save_credential(account: &str, value: &str) -> anyhow::Result<()> {
         Ok(()) => Ok(()),
         Err(err) => {
             tracing::warn!(error = %err, "OS keychain unavailable; falling back to encrypted file storage");
-            save_to_file(account, value)
+            save_to_file(&resolve_home_dir(), account, value)
         }
     }
 }
@@ -152,28 +155,16 @@ pub fn load_credential(account: &str) -> anyhow::Result<Option<String>> {
         // (e.g. saved while the keychain backend was unavailable) — always
         // consult the file before reporting nothing found, whether the
         // keychain returned `NoEntry` or a harder error.
-        Err(_) => load_from_file(account),
+        Err(_) => load_from_file(&resolve_home_dir(), account),
     }
 }
 
 pub fn delete_credential(account: &str) -> anyhow::Result<()> {
     match Entry::new(SERVICE_NAME, account).and_then(|entry| entry.delete_credential()) {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => delete_from_file(account),
+        Err(_) => delete_from_file(&resolve_home_dir(), account),
     }
 }
-
-/// Serializes any test that sets the real `HOME`/`USERPROFILE` env var, or
-/// otherwise depends on the *ambient* one (e.g. by calling
-/// `save_credential`/`load_credential` without going through
-/// `AuthManager::set_credentials`). `std::env::set_var` mutates process-wide
-/// state that every test thread shares, and Rust's default test runner
-/// executes `#[test]` functions concurrently within one process -- without
-/// this lock, one test's `HOME` override (and its tempdir, torn down when
-/// that test returns) can be read mid-flight by an unrelated test running on
-/// another thread at the same time.
-#[cfg(test)]
-pub(crate) static HOME_ENV_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 mod tests {
@@ -196,19 +187,13 @@ mod tests {
         // `save_credential`/`load_credential`, since the OS keychain (the
         // primary path) may or may not be available in the test
         // environment and this test should be deterministic either way.
-        let _guard = HOME_ENV_TEST_LOCK.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
-        // SAFETY: test-only env mutation, serialized against every other
-        // HOME_ENV_TEST_LOCK holder by the guard above.
-        unsafe {
-            std::env::set_var("HOME", dir.path());
-        }
 
-        save_to_file("test-account", "s3cr3t").unwrap();
-        let loaded = load_from_file("test-account").unwrap();
+        save_to_file(dir.path(), "test-account", "s3cr3t").unwrap();
+        let loaded = load_from_file(dir.path(), "test-account").unwrap();
         assert_eq!(loaded.as_deref(), Some("s3cr3t"));
 
-        delete_from_file("test-account").unwrap();
-        assert_eq!(load_from_file("test-account").unwrap(), None);
+        delete_from_file(dir.path(), "test-account").unwrap();
+        assert_eq!(load_from_file(dir.path(), "test-account").unwrap(), None);
     }
 }

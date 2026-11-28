@@ -91,14 +91,16 @@ enum Command {
 /// -> logger -> tracing -> registry -> shutdown-handler -> db -> auth ->
 /// McpServer -> pick transport -> health checks. Mirrors
 /// `targets::typescript`'s `index.ts` `main()`.
-async fn run_harness_server() -> anyhow::Result<()> {
-    let config = load_config(serde_json::Map::new())?;
+async fn run_harness_server(
+    cli_flags: serde_json::Map<String, serde_json::Value>,
+) -> anyhow::Result<()> {
+    let config = load_config(cli_flags)?;
 
     let (otel_layer, otel_provider) = match otel::build_layer("jira-dc-mcp") {
         Ok((layer, provider)) => (Some(layer), Some(provider)),
         Err(_) => (None, None),
     };
-    init_logging(otel_layer);
+    init_logging(otel_layer, config.transport == Transport::Http);
     install_shutdown_handlers();
     if let Some(provider) = otel_provider {
         on_shutdown(Box::new(move || {
@@ -201,33 +203,32 @@ async fn main() -> anyhow::Result<()> {
         Command::Get { operation_id } => cli::get::run(&operation_id).await,
         Command::Call { operation_id, args } => cli::call::run(&operation_id, &args).await,
         Command::Start => {
-            // SAFETY: single-threaded at this point, before `#[tokio::main]`
-            // spawns any concurrent work that would also touch env vars.
-            unsafe {
-                std::env::set_var("JIRA_DC_MCP_TRANSPORT", "stdio");
-            }
-            run_harness_server().await
+            // Transport and listener settings go in as the highest-priority
+            // `load_config` layer (CLI flags) instead of being written to the
+            // process env: `std::env::set_var` is `unsafe` in edition 2024,
+            // and by this point `#[tokio::main]` has already started the
+            // multi-threaded runtime, so it would not be sound anyway.
+            let mut flags = serde_json::Map::new();
+            flags.insert("transport".into(), "stdio".into());
+            run_harness_server(flags).await
         }
         Command::Http {
             host,
             port,
             cors_allow,
         } => {
-            // SAFETY: single-threaded at this point, before `#[tokio::main]`
-            // spawns any concurrent work that would also touch env vars.
-            unsafe {
-                std::env::set_var("JIRA_DC_MCP_TRANSPORT", "http");
-                if let Some(host) = &host {
-                    std::env::set_var("JIRA_DC_MCP_HOST", host);
-                }
-                if let Some(port) = port {
-                    std::env::set_var("JIRA_DC_MCP_PORT", port.to_string());
-                }
-                if let Some(cors_allow) = &cors_allow {
-                    std::env::set_var("JIRA_DC_MCP_CORS_ALLOW", cors_allow);
-                }
+            let mut flags = serde_json::Map::new();
+            flags.insert("transport".into(), "http".into());
+            if let Some(host) = host {
+                flags.insert("host".into(), host.into());
             }
-            run_harness_server().await
+            if let Some(port) = port {
+                flags.insert("port".into(), port.into());
+            }
+            if let Some(cors_allow) = cors_allow {
+                flags.insert("cors_allow".into(), cors_allow.into());
+            }
+            run_harness_server(flags).await
         }
         Command::TestConnection => cli::test_connection::run().await,
         Command::Config => cli::config::run(),
