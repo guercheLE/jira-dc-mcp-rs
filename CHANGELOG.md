@@ -11,6 +11,13 @@ incrementally during those releases.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-11-28
+
+### Fixed
+
+- Release builds for macOS (aarch64) run on `macos-15`; GitHub retired the
+  `macos-14` runner, so the 0.8.1 release artifacts were never built.
+
 ## [0.8.1] - 2026-11-28
 
 ### Fixed
